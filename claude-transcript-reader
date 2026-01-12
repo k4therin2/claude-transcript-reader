@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""
+Claude Transcript Reader
+
+Reads Claude Code session JSONL files and displays them as readable conversation transcripts.
+
+Session files are stored at:
+  ~/.claude/projects/<project-path-slug>/<session-id>.jsonl
+
+Usage:
+  claude-transcript-reader <session.jsonl> [options]
+
+Options:
+  --no-tools      Hide tool call/result messages
+  --no-thinking   Hide thinking block summaries
+"""
+
+import json
+import sys
+import textwrap
+from datetime import datetime
+from pathlib import Path
+
+# ANSI colors
+CYAN = '\033[96m'
+GREEN = '\033[92m'
+YELLOW = '\033[93m'
+DIM = '\033[2m'
+BOLD = '\033[1m'
+RESET = '\033[0m'
+
+
+def extract_text_content(content, show_tools=True, show_thinking=True):
+    """Extract readable text from message content."""
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        texts = []
+        for block in content:
+            if isinstance(block, dict):
+                block_type = block.get('type')
+
+                if block_type == 'text':
+                    texts.append(block.get('text', ''))
+
+                elif block_type == 'tool_use' and show_tools:
+                    tool_name = block.get('name', 'unknown')
+                    texts.append(f"{DIM}[Tool: {tool_name}]{RESET}")
+
+                elif block_type == 'tool_result' and show_tools:
+                    result = block.get('content', '')
+                    if isinstance(result, str) and len(result) > 100:
+                        result = result[:100] + '...'
+                    texts.append(f"{DIM}[Tool Result: {result}]{RESET}" if result else f"{DIM}[Tool Result]{RESET}")
+
+                elif block_type == 'thinking' and show_thinking:
+                    thinking = block.get('thinking', '')
+                    if thinking:
+                        preview = thinking[:150].replace('\n', ' ')
+                        texts.append(f"{DIM}[Thinking: {preview}...]{RESET}")
+
+        return '\n'.join(texts) if texts else None
+
+    return None
+
+
+def format_timestamp(ts_str):
+    """Format ISO timestamp to readable format."""
+    try:
+        dt = datetime.fromisoformat(ts_str.replace('Z', '+00:00'))
+        return dt.strftime('%Y-%m-%d %H:%M:%S')
+    except (ValueError, AttributeError):
+        return ''
+
+
+def wrap_text(text, width=100, indent='  '):
+    """Wrap text to specified width with indent."""
+    lines = text.split('\n')
+    wrapped = []
+    for line in lines:
+        if len(line) <= width:
+            wrapped.append(indent + line)
+        else:
+            wrapped.extend(textwrap.wrap(
+                line,
+                width=width,
+                initial_indent=indent,
+                subsequent_indent=indent
+            ))
+    return '\n'.join(wrapped)
+
+
+def read_session(filepath, show_tools=True, show_thinking=True):
+    """Read and parse a session JSONL file."""
+    messages = []
+
+    with open(filepath, 'r', encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+                if entry.get('type') in ('user', 'assistant'):
+                    messages.append(entry)
+            except json.JSONDecodeError:
+                continue
+
+    # Sort by timestamp
+    messages.sort(key=lambda x: x.get('timestamp', ''))
+    return messages
+
+
+def display_session(messages, show_tools=True, show_thinking=True):
+    """Display messages in readable format."""
+    # Track seen content to avoid duplicates from streaming
+    seen_content = set()
+
+    print(f"\n{BOLD}{'=' * 80}{RESET}")
+    print(f"{BOLD}Claude Transcript Reader - {len(messages)} messages{RESET}")
+    print(f"{BOLD}{'=' * 80}{RESET}\n")
+
+    for msg in messages:
+        msg_type = msg.get('type')
+        message = msg.get('message', {})
+        content = message.get('content')
+        timestamp = format_timestamp(msg.get('timestamp', ''))
+
+        text = extract_text_content(content, show_tools, show_thinking)
+
+        if not text or not text.strip():
+            continue
+
+        # Deduplicate streaming chunks
+        content_hash = hash(text[:500] if len(text) > 500 else text)
+        if content_hash in seen_content:
+            continue
+        seen_content.add(content_hash)
+
+        if msg_type == 'user':
+            print(f"{CYAN}{BOLD}USER{RESET} {DIM}{timestamp}{RESET}")
+            print(wrap_text(text))
+            print()
+        elif msg_type == 'assistant':
+            print(f"{GREEN}{BOLD}ASSISTANT{RESET} {DIM}{timestamp}{RESET}")
+            print(wrap_text(text))
+            print()
+
+    print(f"{BOLD}{'=' * 80}{RESET}")
+    print(f"{DIM}End of transcript{RESET}\n")
+
+
+def main():
+    if len(sys.argv) < 2 or '--help' in sys.argv or '-h' in sys.argv:
+        print(__doc__)
+        print("\nSession files location:")
+        print(f"  {Path.home()}/.claude/projects/<project-slug>/<session-id>.jsonl")
+        sys.exit(0 if '--help' in sys.argv or '-h' in sys.argv else 1)
+
+    filepath = sys.argv[1]
+    show_tools = '--no-tools' not in sys.argv
+    show_thinking = '--no-thinking' not in sys.argv
+
+    if not Path(filepath).exists():
+        print(f"Error: File not found: {filepath}", file=sys.stderr)
+        sys.exit(1)
+
+    messages = read_session(filepath, show_tools, show_thinking)
+    display_session(messages, show_tools, show_thinking)
+
+
+if __name__ == '__main__':
+    main()
